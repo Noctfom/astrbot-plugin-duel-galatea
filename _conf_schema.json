@@ -1,0 +1,111 @@
+{
+  "galatea_link": {
+    "description": "Galatea Link 对局接入",
+    "type": "object",
+    "hint": "通过独立的 Galatea Link 项目连接 YGOPro 协议服务器并管理 AI 对局",
+    "items": {
+      "enabled": {
+        "description": "启用 Galatea Link 接入",
+        "type": "bool",
+        "default": false,
+        "hint": "开启后管理员可以通过 /决斗AI 指令组启动对局"
+      },
+      "base_url": {
+        "description": "Link 服务地址",
+        "type": "string",
+        "default": "http://127.0.0.1:8765",
+        "hint": "AstrBot 在 Docker 中且 Link 在宿主机时使用 http://host.docker.internal:8765"
+      },
+      "api_token": {
+        "description": "Link 访问令牌",
+        "type": "string",
+        "default": "",
+        "hint": "推荐留空并通过容器环境变量 GALATEA_LINK_API_TOKEN 提供"
+      },
+      "api_token_env": {
+        "description": "Link 令牌环境变量名",
+        "type": "string",
+        "default": "GALATEA_LINK_API_TOKEN",
+        "hint": "插件只读取 Link 访问令牌，不读取模型或 LLM 密钥"
+      },
+      "request_timeout": {
+        "description": "插件访问 Link HTTP 接口的超时秒数，不控制模型或单次游戏决策预算",
+        "type": "float",
+        "default": 15.0,
+        "hint": "只约束 AstrBot 到 Link 的控制请求，不改变 LLM 决策预算"
+      },
+      "reconnect_delay": {
+        "description": "事件流重连间隔秒数",
+        "type": "float",
+        "default": 3.0,
+        "hint": "WebSocket 意外断开后自动重连"
+      },
+      "auto_connect": {
+        "description": "插件加载后自动连接 Link",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后即使没有启动对局也会发送心跳并显示双向连接状态"
+      },
+      "instance_name": {
+        "description": "AstrBot 实例名称",
+        "type": "string",
+        "default": "AstrBot",
+        "hint": "显示在 Link WebUI 的集成状态中，用于区分多个 AstrBot 实例"
+      },
+      "heartbeat_interval": {
+        "description": "Link 心跳间隔秒数",
+        "type": "float",
+        "default": 10.0,
+        "hint": "允许范围 3 到 30 秒，超过 60 秒未收到心跳时 Link 会标记为断开"
+      },
+      "forward_game_chat": {
+        "description": "转发游戏内聊天",
+        "type": "bool",
+        "default": true,
+        "hint": "将游戏服务器收到的非回显聊天主动发送到启动对局的 AstrBot 会话"
+      },
+      "forward_lifecycle_events": {
+        "description": "转发对局生命周期",
+        "type": "bool",
+        "default": true,
+        "hint": "转发连接、进房、开局、结束和断开状态"
+      },
+      "forward_decision_errors": {
+        "description": "转发决策错误",
+        "type": "bool",
+        "default": true,
+        "hint": "转发 LLM 超时、动作失败和协议处理异常"
+      },
+      "forward_chat_suggestions": {
+        "description": "转发 LLM 发言建议",
+        "type": "bool",
+        "default": true,
+        "hint": "LLM 未开启自动游戏发言时仍可在 AstrBot 会话查看建议"
+      },
+      "remote_agent_enabled": {
+        "description": "允许 AstrBot 主智能体接管 Link 决策",
+        "type": "bool",
+        "default": true,
+        "hint": "Link 会把玩家可见观察推送给 AstrBot 主智能体，由主智能体调用提交工具完成动作"
+      },
+      "agent_game_chat_enabled": {
+        "description": "允许主智能体自动回复游戏聊天",
+        "type": "bool",
+        "default": true,
+        "hint": "只对去重后的对手新消息触发一次独立回复，动作决策不会重复携带旧聊天正文"
+      },
+      "inject_duel_summary": {
+        "description": "向下一次主会话注入对局摘要",
+        "type": "bool",
+        "default": true,
+        "hint": "决斗结束后保留一次不调用额外模型的简短统计，并仅在下一次正常聊天中注入一次"
+      },
+      "allow_agent_deck_edit": {
+        "description": "允许主智能体修改当前临时卡组",
+        "type": "bool",
+        "default": false,
+        "hint": "仅允许修改当前会话已选作对战卡组的 AstrBot 临时副本且只能在对局启动前操作"
+      }
+    }
+  }
+}

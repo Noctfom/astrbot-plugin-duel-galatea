@@ -1,0 +1,84 @@
+<!-- AstrBot Link 控制页，管理插件连接、远程会话和模型状态 -->
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Galatea Link</title>
+    <link rel="stylesheet" href="./style.css">
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <p>ASTRBOT · GALATEA LINK</p>
+          <h1>决斗智能体接入</h1>
+          <span>插件管理 AstrBot 主智能体，Link 负责游戏协议和合法动作</span>
+        </div>
+        <div class="header-actions">
+          <span id="connectionBadge" class="badge neutral">正在检查</span>
+          <button id="checkConnectionButton" class="secondary" type="button">检查连接</button>
+          <button id="refreshButton" class="secondary" type="button">刷新</button>
+        </div>
+      </header>
+
+      <section class="grid status-grid">
+        <article class="card">
+          <div class="card-title"><div><p>插件到 Link</p><h2>连接状态</h2></div></div>
+          <dl id="statusData"><div><dt>读取中</dt><dd>—</dd></div></dl>
+        </article>
+        <article class="card">
+          <div class="card-title"><div><p>Link 模型仓库</p><h2>当前模型</h2></div></div>
+          <dl id="modelData"><div><dt>读取中</dt><dd>—</dd></div></dl>
+        </article>
+      </section>
+
+      <form id="pluginSettingsForm" class="card">
+        <div class="card-title">
+          <div><p>AstrBot 插件</p><h2>全部插件设置</h2></div>
+          <span id="tokenBadge" class="badge neutral">令牌未配置</span>
+        </div>
+        <p class="hint">保存后插件会重建到 Link 的连接，对局运行时需要先停止</p>
+        <div class="form-grid">
+          <label class="check wide"><input id="pluginEnabled" type="checkbox"> 启用 Galatea Link 接入</label>
+          <label>Link 服务地址<input id="baseUrl" type="url" required placeholder="http://127.0.0.1:8765"></label>
+          <label>AstrBot 实例名称<input id="instanceName" required maxlength="100"></label>
+          <label>Link 访问令牌<input id="apiToken" type="password" autocomplete="new-password" placeholder="留空保持现有值"></label>
+          <label>令牌环境变量<input id="apiTokenEnv" maxlength="128"></label>
+          <label>Link HTTP 请求超时<input id="requestTimeout" type="number" min="1" step="0.5"><small>只控制插件访问 Link 接口，不是 AstrBot 模型或游戏决策预算</small></label>
+          <label>事件流重连间隔<input id="reconnectDelay" type="number" min="0.5" step="0.5"></label>
+          <label>心跳间隔<input id="heartbeatInterval" type="number" min="3" max="30" step="1"></label>
+          <label class="check"><input id="autoConnect" type="checkbox"> 插件加载后自动连接</label>
+          <label class="check"><input id="remoteAgentEnabled" type="checkbox"> 允许主智能体接管决策</label>
+          <label class="check wide"><input id="agentGameChatEnabled" type="checkbox"> 允许主智能体只对游戏内新消息自动回复</label>
+          <label class="check wide"><input id="injectDuelSummary" type="checkbox"> 下一次正常聊天注入一次低开销对局摘要</label>
+          <label class="check wide"><input id="allowAgentDeckEdit" type="checkbox"> 允许主智能体修改当前会话临时卡组</label>
+          <label class="check"><input id="forwardGameChat" type="checkbox"> 转发游戏内聊天</label>
+          <label class="check"><input id="forwardLifecycle" type="checkbox"> 转发对局生命周期</label>
+          <label class="check"><input id="forwardErrors" type="checkbox"> 转发决策错误</label>
+          <label class="check"><input id="forwardSuggestions" type="checkbox"> 转发 LLM 发言建议</label>
+          <label class="check wide"><input id="clearApiToken" type="checkbox"> 清除插件配置文件中的 Link 访问令牌</label>
+        </div>
+        <button type="submit">保存插件设置</button>
+      </form>
+
+      <form id="configurationForm" class="card">
+        <div class="card-title"><div><p>仅本次 Link 运行</p><h2>下一次对局配置</h2></div></div>
+        <p class="hint">房间密码只提交到 Link 内存，不写入 AstrBot 页面或 Link 状态文件</p>
+        <div class="form-grid">
+          <label>YGOPro 服务器地址<input id="host" required value="127.0.0.1"></label>
+          <label>端口<input id="port" required type="number" min="1" max="65535" value="7911"></label>
+          <label>房间密码<input id="password" type="password" autocomplete="off"></label>
+          <label>卡组<select id="deck" required></select></label>
+          <label class="wide">Agent 名称<input id="name" required maxlength="20" value="Galatea_AI"></label>
+          <label>游戏决策总预算<input id="decisionTimeBudget" type="number" min="0.1" step="0.1" value="12"><small>每个动作等待 AstrBot 完成模型生成和提交的真正上限</small></label>
+          <label class="check wide"><input id="preferSecond" type="checkbox"> 猜拳获胜时选择后攻</label>
+        </div>
+        <button type="submit">保存本次对局配置</button>
+      </form>
+      <pre id="message" aria-live="polite"></pre>
+      <div id="saveToast" class="save-toast" role="status" aria-live="polite"></div>
+    </main>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

@@ -4,12 +4,13 @@ import aiohttp
 import asyncio
 import time
 from io import BytesIO
-from typing import List, Tuple, Optional, Dict
+from typing import Any, Awaitable, Callable, List, Tuple, Optional, Dict
 from astrbot.api.all import logger
 import urllib.parse
 import base64
 import struct
 import random
+import re
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -24,11 +25,41 @@ class YDKManager:
         self.plugin_dir = plugin_dir
         self.images_dir = os.path.join(data_dir, "temp_images")
         self.cache_dir = os.path.join(data_dir, "deck_cache") # 新增：专门存放ydk的文件夹
+        self._link_sync_callback: Callable[[str, str, str], Awaitable[Any]] | None = None
 
         if not os.path.exists(self.images_dir):
             os.makedirs(self.images_dir)
         if not os.path.exists(self.cache_dir): # 确保缓存目录存在
             os.makedirs(self.cache_dir)
+
+    # 注册 YDK 保存成功后的 Link 异步同步回调
+    def set_link_sync_callback(
+        self,
+        callback: Callable[[str, str, str], Awaitable[Any]] | None,
+    ) -> None:
+        self._link_sync_callback = callback
+
+    # 在已有事件循环中调度缓存文件同步且不阻塞工具箱指令
+    def _schedule_link_sync(
+        self,
+        session_id: str,
+        file_path: str,
+        source_label: str,
+    ) -> None:
+        if self._link_sync_callback is None:
+            return
+        try:
+            task = asyncio.get_running_loop().create_task(
+                self._link_sync_callback(session_id, file_path, source_label)
+            )
+            task.add_done_callback(self._consume_link_sync_result)
+        except RuntimeError:
+            return
+
+    # 消费后台同步异常以避免未处理任务告警
+    def _consume_link_sync_result(self, task: asyncio.Task) -> None:
+        if not task.cancelled():
+            task.exception()
             
     def parse_ydk(self, text: str) -> Tuple[List[str], List[str], List[str]]:
         """解析 YDK 文本内容为 ID 列表"""
@@ -56,6 +87,42 @@ class YDKManager:
                 elif mode == "side": side.append(line)
                 
         return main, extra, side
+
+    # 自动识别 YDK 文本、YDKe 或 Ourocg 链接并返回来源类型
+    def parse_deck_input(
+        self,
+        value: str,
+        input_type: str = "auto",
+    ) -> Tuple[List[str], List[str], List[str], str]:
+        raw = str(value or "").strip()
+        if not raw:
+            raise ValueError("卡组输入不能为空")
+        normalized_type = str(input_type or "auto").strip().casefold()
+        if normalized_type not in {"auto", "ydk_text", "ydke", "ourocg"}:
+            raise ValueError("input_type 必须是 auto、ydk_text、ydke 或 ourocg")
+        if normalized_type == "auto":
+            if "ydke://" in raw.casefold():
+                normalized_type = "ydke"
+            elif "deck.ourygo.top" in raw.casefold() and "d=" in raw:
+                normalized_type = "ourocg"
+            else:
+                normalized_type = "ydk_text"
+        if normalized_type == "ydke":
+            match = re.search(r"ydke://[^\s<>]+", raw, flags=re.IGNORECASE)
+            target = match.group(0).rstrip("，。,.；;") if match else raw
+            main, extra, side = self.parse_ydke_url(target)
+            source_label = "YDKe 解析卡组"
+        elif normalized_type == "ourocg":
+            match = re.search(r"https?://[^\s<>]+", raw, flags=re.IGNORECASE)
+            target = match.group(0).rstrip("，。,.；;") if match else raw
+            main, extra, side = self.parse_ourocg_url(target)
+            source_label = "Ourocg 解析卡组"
+        else:
+            main, extra, side = self.parse_ydk(raw)
+            source_label = "当前会话接收的 YDK"
+        if not main:
+            raise ValueError("未解析到有效的主卡组内容")
+        return main, extra, side, source_label
     
     def parse_ourocg_url(self, url: str) -> Tuple[List[str], List[str], List[str]]:
         """
@@ -210,7 +277,14 @@ class YDKManager:
             
         return ids
     
-    def save_ydk(self, main: List[str], extra: List[str], side: List[str], session_id: str) -> str:
+    def save_ydk(
+        self,
+        main: List[str],
+        extra: List[str],
+        side: List[str],
+        session_id: str,
+        source_label: str = "当前会话工具箱缓存",
+    ) -> str:
         """保存 YDK (区分会话)"""
         self._cleanup_old_files() # 顺手清理过期文件
         
@@ -228,6 +302,7 @@ class YDKManager:
         try:
             with open(file_path, 'w', encoding='utf-8') as f:
                 f.write("\n".join(content))
+            self._schedule_link_sync(session_id, file_path, source_label)
             return file_path
         except Exception as e:
             logger.error(f"YDK Save Error: {e}")
@@ -428,6 +503,11 @@ class YDKManager:
             # 写入目标文件
             with open(target_path, 'w', encoding='utf-8') as f:
                 f.write(content)
+            self._schedule_link_sync(
+                target_session_id,
+                target_path,
+                "工具箱转存卡组",
+            )
             return True
         except Exception as e:
             logger.error(f"Copy YDK Error: {e}")
