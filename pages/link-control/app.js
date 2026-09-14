@@ -97,6 +97,12 @@ async function refresh() {
       游戏决策总预算: status.runtime?.decision?.llm_time_budget != null
         ? `${status.runtime.decision.llm_time_budget} 秒`
         : "启动对局后可见",
+      Core本地计算预算: status.runtime?.decision?.core_time_budget != null
+        ? `${status.runtime.decision.core_time_budget} 秒`
+        : "启动对局后可见",
+      Core本局状态: status.runtime?.core_model?.circuit_breaker_reason
+        ? `已熔断 · ${status.runtime.core_model.circuit_breaker_reason}`
+        : "正常",
       服务地址: status.base_url,
       最近错误: status.last_error || "无",
     });
@@ -115,6 +121,7 @@ async function refresh() {
       $("#host").value = configuration.server?.host || "127.0.0.1";
       $("#port").value = configuration.server?.port || 7911;
       $("#name").value = configuration.agent?.name || "Galatea_AI";
+      $("#coreTimeBudget").value = configuration.decision?.core_time_budget ?? 5;
       $("#decisionTimeBudget").value = configuration.decision?.llm_time_budget ?? 12;
       $("#preferSecond").checked = Boolean(configuration.agent?.prefer_second);
     } else {
@@ -176,7 +183,7 @@ async function saveConfiguration(event) {
       },
       decision: {
         agent_backend: "remote_astrbot",
-        mode: "llm_only",
+        core_time_budget: Number($("#coreTimeBudget").value),
         llm_time_budget: Number($("#decisionTimeBudget").value),
       },
     });

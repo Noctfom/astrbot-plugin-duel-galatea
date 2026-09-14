@@ -138,6 +138,7 @@ class GalateaLinkBridge:
             "runtime": None,
         }
         self._last_error: str | None = None
+        self._last_server_error: dict[str, Any] | None = None
         self._last_event_type: str | None = None
         self._decision_tasks: dict[tuple[str, int], asyncio.Task] = {}
         self._game_chat_tasks: set[asyncio.Task] = set()
@@ -517,6 +518,11 @@ class GalateaLinkBridge:
             "base_url": self.settings.base_url,
             "last_event_type": self._last_event_type,
             "last_error": self._last_error,
+            "last_server_error": (
+                dict(self._last_server_error)
+                if self._last_server_error is not None
+                else None
+            ),
             "connection_state": (
                 "disabled"
                 if not self.settings.enabled
@@ -799,6 +805,10 @@ class GalateaLinkBridge:
             or not self._mark_game_chat_sequence(payload.get("sequence"))
         ):
             return
+        if event_type == "room.joined":
+            self._last_server_error = None
+        elif event_type == "server.error":
+            self._last_server_error = dict(payload)
         self._update_duel_trace(event_type, payload)
         if event_type in {
             "service.session.ended",
@@ -895,6 +905,9 @@ class GalateaLinkBridge:
             if event_type in {"duel.result", "duel.ended"}:
                 return
         error_events = {
+            "core.timed_out": "Core 本地推理超时，本局已切换安全回退",
+            "decision.preprocessing.timed_out": "复杂动作预处理超时，已切换 RuleBot",
+            "decision.preprocessing.failed": "复杂动作预处理失败，已切换 RuleBot",
             "llm.failed": "LLM 决策失败",
             "llm.timed_out": "LLM 决策超时",
             "decision.failed": "动作决策失败",

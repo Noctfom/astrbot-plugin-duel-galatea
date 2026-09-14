@@ -502,6 +502,24 @@ class DuelGalateaPlugin(Star):
             display_name,
         )
 
+    # 将刚导入的会话临时卡组设为当前待对战卡组
+    async def _select_imported_link_deck(
+        self,
+        event: AstrMessageEvent,
+        record: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        deck_ref = str(record.get("deck_ref") or "").strip()
+        if not deck_ref.startswith("astrbot:"):
+            raise RuntimeError("导入结果没有生成可编辑的 AstrBot 临时卡组")
+        return await self.galatea_bridge.configure_session(
+            {
+                "agent": {"deck": deck_ref},
+                "decision": {"agent_backend": "remote_astrbot"},
+                "deck_scope_id": self._get_session_id(event),
+            },
+            event.unified_msg_origin,
+        )
+
     # 读取当前消息或引用消息中的首个小型 YDK 附件
     async def _read_current_ydk_attachment(
         self,
@@ -719,6 +737,10 @@ class DuelGalateaPlugin(Star):
     @filter.llm_tool(name="galatea_link_status")
     async def galatea_link_status_tool(self, event: AstrMessageEvent):
         """查看 Galatea Link 当前连接和决斗状态"""
+        try:
+            await self.galatea_bridge.refresh_status()
+        except Exception:
+            pass
         return self._format_galatea_status()
 
     # 让 AstrBot 主智能体读取当前会话最近一次低开销对局摘要
@@ -738,24 +760,32 @@ class DuelGalateaPlugin(Star):
     async def galatea_link_configure_tool(
         self,
         event: AstrMessageEvent,
-        host: str,
-        port: int,
-        password: str,
-        deck: str,
+        host: str = "",
+        port: int = 0,
+        password: str | None = None,
+        deck: str = "",
         prefer_second: bool = False,
+        core_time_budget: float = 0.0,
         decision_time_budget: float = 0.0,
     ):
         """配置一次 Galatea Link 的 YGOPro 协议远程决斗会话
 
         Args:
-            host(string): YGOPro 协议服务器地址
-            port(number): YGOPro 协议服务器端口
-            password(string): YGOPro 房间密码
+            host(string): 可选的 YGOPro 协议服务器地址，留空沿用当前设置
+            port(number): 可选的 YGOPro 协议服务器端口，零表示沿用当前设置
+            password(string): 可选的 YGOPro 房间密码，省略沿用当前设置，空字符串清除密码
             deck(string): galatea_link_list_decks 返回的 deck_ref 或显示名
             prefer_second(boolean): 猜拳获胜时是否选择后攻
+            core_time_budget(number): 单次 Core 推理或宏动作预处理秒数，零表示沿用 Link 设置
             decision_time_budget(number): 单次游戏动作等待 AstrBot 的秒数，零表示沿用 Link 设置
         """
         scope_id = self._get_session_id(event)
+        if not str(deck).strip():
+            raise ValueError("必须提供要选择的卡组名称或 deck_ref")
+        if port < 0 or port > 65535:
+            raise ValueError("YGOPro 服务器端口必须位于 1 到 65535 或使用零沿用")
+        if core_time_budget < 0:
+            raise ValueError("Core 本地计算预算不能小于零")
         if decision_time_budget < 0:
             raise ValueError("游戏决策总预算不能小于零")
         await self._sync_current_toolbox_deck(event)
@@ -775,12 +805,21 @@ class DuelGalateaPlugin(Star):
                 scope_id=scope_id,
                 deck_ref=selected_deck["deck_ref"],
             )
-        decision_config = {"agent_backend": "remote_astrbot", "mode": "llm_only"}
+        decision_config = {"agent_backend": "remote_astrbot"}
+        if core_time_budget > 0:
+            decision_config["core_time_budget"] = core_time_budget
         if decision_time_budget > 0:
             decision_config["llm_time_budget"] = decision_time_budget
+        server_config = {}
+        if str(host).strip():
+            server_config["host"] = str(host).strip()
+        if port > 0:
+            server_config["port"] = port
+        if password is not None:
+            server_config["password"] = str(password)
         result = await self.galatea_bridge.configure_session(
             {
-                "server": {"host": host, "port": port, "password": password},
+                "server": server_config,
                 "agent": {
                     "deck": selected_deck["deck_ref"],
                     "prefer_second": prefer_second,
@@ -820,7 +859,11 @@ class DuelGalateaPlugin(Star):
         record = await self._sync_current_toolbox_deck(event, display_name)
         if record is None:
             raise RuntimeError("当前会话没有可同步的工具箱 YDK 或 Link 不可用")
-        return record
+        selected = await self._select_imported_link_deck(event, record)
+        result = dict(record)
+        result["selected_for_duel"] = True
+        result["session_configuration"] = selected
+        return result
 
     # 让 AstrBot 主智能体代为解析并保存用户提供的卡组输入
     @filter.llm_tool(name="galatea_deck_import")
@@ -872,6 +915,9 @@ class DuelGalateaPlugin(Star):
             file_path,
             normalized_name,
         )
+        selected = None
+        if link_record is not None:
+            selected = await self._select_imported_link_deck(event, link_record)
         return {
             "imported": True,
             "source_type": source_label,
@@ -882,6 +928,8 @@ class DuelGalateaPlugin(Star):
                 "side": len(side),
             },
             "link_deck": link_record,
+            "selected_for_duel": selected is not None,
+            "session_configuration": selected,
             "scope": "current_session",
         }
 
@@ -918,7 +966,7 @@ class DuelGalateaPlugin(Star):
         """修改本次 Link 对局已经选中的 AstrBot 临时卡组
 
         Args:
-            operations(array[object]): 一到二十个修改对象 operation 使用 add remove move code 使用查卡得到的卡密 section 使用 main extra side move 还需 to_section count 范围 1 到 3
+            operations(array[object]): 一到二十个修改对象 operation 或 op 使用 add remove move code 使用查卡得到的卡密 section 使用 main extra side move 还需 to_section count 范围 1 到 3
         """
         if not self.galatea_bridge.settings.allow_agent_deck_edit:
             raise PermissionError("管理员尚未开启 AstrBot 主智能体修改临时卡组")
@@ -1277,6 +1325,7 @@ class DuelGalateaPlugin(Star):
             f"Core 阈值: {decision.get('core_confidence_threshold', '-')}",
             f"Core 策略: {decision.get('core_policy_mode', '-')}",
             f"Core 温度: {decision.get('core_temperature', '-')}",
+            f"Core 本地预算: {decision.get('core_time_budget', '-')} 秒",
             f"决策总预算: {decision.get('llm_time_budget', '-')} 秒",
             f"插件到 Link HTTP 超时: {self.galatea_bridge.settings.request_timeout} 秒",
             f"临时卡组编辑: {'允许' if status.get('allow_agent_deck_edit') else '禁止'}",
@@ -1284,6 +1333,31 @@ class DuelGalateaPlugin(Star):
         ]
         if status.get("last_error"):
             lines.append(f"最近错误: {status['last_error']}")
+        if core_model.get("circuit_breaker_reason"):
+            lines.append(
+                f"Core 本局熔断: {core_model['circuit_breaker_reason']}"
+            )
+        server_error = status.get("last_server_error") or runtime.get(
+            "last_server_error"
+        )
+        if server_error:
+            reason = (
+                server_error.get("reason")
+                if isinstance(server_error, Mapping)
+                else str(server_error)
+            )
+            lines.append(
+                f"最近服务器拒绝: {reason or server_error}"
+            )
+        deck = runtime.get("deck") or {}
+        counts = deck.get("counts") or {}
+        if counts:
+            lines.append(
+                "已加载卡组: "
+                f"主卡 {counts.get('main', 0)} / "
+                f"额外 {counts.get('extra', 0)} / "
+                f"备牌 {counts.get('side', 0)}"
+            )
         return "\n".join(lines)
 
     # 注册管理员可用的 Galatea 对局控制指令组
