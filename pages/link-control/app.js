@@ -208,9 +208,80 @@ async function checkConnection() {
   }
 }
 
+const tabs = [$("#linkTab"), $("#settingsTab")];
+let guessSettingsLoaded = false;
+let guessSettingsBusy = false;
+
+function selectTab(tab) {
+  for (const button of tabs) {
+    const selected = button === tab;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    document.getElementById(button.getAttribute("aria-controls")).hidden = !selected;
+  }
+  if (tab === tabs[1] && !guessSettingsLoaded) updateGuessSettings();
+}
+
+async function updateGuessSettings(saving = false) {
+  if (guessSettingsBusy) return;
+  guessSettingsBusy = true;
+  const form = $("#guessSettingsForm");
+  const input = name => form.elements.namedItem(name);
+  const controls = $("#guessControls");
+  const save = $("#saveGuessSettings");
+  const reload = $("#reloadGuessSettings");
+  const status = $("#guessStatus");
+  const payload = saving ? {
+    default_mode: input("default_mode").value,
+    timeout_minutes: input("timeout_minutes").valueAsNumber,
+    max_guesses: input("max_guesses").valueAsNumber,
+    database_path: input("database_path").value,
+    show_card_image: input("show_card_image").checked,
+    agent_feedback: input("agent_feedback").checked,
+  } : null;
+  controls.disabled = save.disabled = reload.disabled = true;
+  status.removeAttribute("data-error");
+  status.textContent = saving ? "保存中…" : "读取中…";
+  try {
+    const settings = saving
+      ? await bridge.apiPost("guess-card/settings/save", payload)
+      : await bridge.apiGet("guess-card/settings");
+    for (const [name, value] of Object.entries(settings)) {
+      const control = input(name);
+      if (!control) continue;
+      if (control.type === "checkbox") control.checked = value;
+      else control.value = value;
+    }
+    guessSettingsLoaded = true;
+    status.textContent = saving ? "已保存。时长、次数和题库从新一局起生效。" : "已载入设置。";
+  } catch (error) {
+    status.setAttribute("data-error", "");
+    status.textContent = error.message || String(error);
+  } finally {
+    guessSettingsBusy = false;
+    controls.disabled = save.disabled = !guessSettingsLoaded;
+    reload.disabled = false;
+  }
+}
+
 await bridge.ready();
 $("#refreshButton").addEventListener("click", refresh);
 $("#checkConnectionButton").addEventListener("click", checkConnection);
 $("#pluginSettingsForm").addEventListener("submit", savePluginSettings);
 $("#configurationForm").addEventListener("submit", saveConfiguration);
+$("#guessSettingsForm").addEventListener("submit", event => {
+  event.preventDefault();
+  if (guessSettingsLoaded && event.currentTarget.reportValidity()) updateGuessSettings(true);
+});
+$("#reloadGuessSettings").addEventListener("click", () => updateGuessSettings());
+for (const [index, tab] of tabs.entries()) {
+  tab.addEventListener("click", () => selectTab(tab));
+  tab.addEventListener("keydown", event => {
+    const target = { ArrowLeft: 1 - index, ArrowRight: 1 - index, Home: 0, End: 1 }[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    selectTab(tabs[target]);
+    tabs[target].focus();
+  });
+}
 await refresh();

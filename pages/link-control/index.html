@@ -9,6 +9,11 @@
   </head>
   <body>
     <main>
+      <div class="page-tabs" role="tablist" aria-label="游戏王工具箱">
+        <button id="linkTab" type="button" role="tab" aria-selected="true" aria-controls="linkPanel">Link 对接</button>
+        <button id="settingsTab" type="button" role="tab" aria-selected="false" aria-controls="settingsPanel" tabindex="-1">娱乐设置</button>
+      </div>
+      <section id="linkPanel" role="tabpanel" aria-labelledby="linkTab">
       <header>
         <div>
           <p>ASTRBOT · GALATEA LINK</p>
@@ -35,7 +40,7 @@
 
       <form id="pluginSettingsForm" class="card">
         <div class="card-title">
-          <div><p>AstrBot 插件</p><h2>全部插件设置</h2></div>
+          <div><p>AstrBot 插件</p><h2>Link 连接设置</h2></div>
           <span id="tokenBadge" class="badge neutral">令牌未配置</span>
         </div>
         <p class="hint">保存后插件会重建到 Link 的连接，对局运行时需要先停止</p>
@@ -77,6 +82,32 @@
         </div>
         <button type="submit">保存本次对局配置</button>
       </form>
+      </section>
+
+      <section id="settingsPanel" role="tabpanel" aria-labelledby="settingsTab" hidden>
+      <header><h1>娱乐设置</h1></header>
+      <form id="guessSettingsForm" class="card">
+        <div class="card-title"><h2>游戏王猜卡</h2></div>
+        <fieldset id="guessControls" class="form-grid" disabled>
+          <label>默认题库
+            <select name="default_mode">
+              <option value="预选">预选</option>
+              <option value="全随机">全随机</option>
+            </select>
+          </label>
+          <label>超时（分钟）<input name="timeout_minutes" type="number" min="1" max="60" required></label>
+          <label>有效猜测次数<input name="max_guesses" type="number" min="1" max="20" required></label>
+          <label class="wide">卡库路径<input name="database_path" spellcheck="false" placeholder="留空使用插件数据目录中的 cards.cdb"></label>
+          <label class="check"><input name="show_card_image" type="checkbox"> 揭晓时附上卡图</label>
+          <label class="check"><input name="agent_feedback" type="checkbox"> 主智能体配文</label>
+        </fieldset>
+        <div class="form-actions">
+          <button id="saveGuessSettings" type="submit" disabled>保存猜卡设置</button>
+          <button id="reloadGuessSettings" type="button" class="secondary">重新读取</button>
+          <output id="guessStatus" aria-live="polite"></output>
+        </div>
+      </form>
+      </section>
       <pre id="message" aria-live="polite"></pre>
       <div id="saveToast" class="save-toast" role="status" aria-live="polite"></div>
     </main>

@@ -1,4 +1,47 @@
 {
+  "guess_card": {
+    "description": "游戏王猜卡",
+    "type": "object",
+    "items": {
+      "timeout_minutes": {
+        "description": "每局超时时长（分钟）",
+        "type": "int",
+        "default": 10,
+        "hint": "允许 1–60 分钟，新开局时应用"
+      },
+      "max_guesses": {
+        "description": "每局有效猜测次数",
+        "type": "int",
+        "default": 8,
+        "hint": "允许 1–20 次，新开局时应用。模糊搜索和提示不消耗猜测次数"
+      },
+      "default_mode": {
+        "description": "默认题库",
+        "type": "string",
+        "options": ["预选", "全随机"],
+        "default": "预选",
+        "hint": "开局未指定题库时使用。两种模式都接受整份卡库中的猜测"
+      },
+      "show_card_image": {
+        "description": "揭晓时附上卡图",
+        "type": "bool",
+        "default": true,
+        "hint": "与查卡功能使用同一卡图源"
+      },
+      "agent_feedback": {
+        "description": "使用主智能体人格生成猜卡配文",
+        "type": "bool",
+        "default": false,
+        "hint": "开启后用当前会话的模型和人格为提示及正误反馈附一句配文"
+      },
+      "database_path": {
+        "description": "猜卡数据库路径",
+        "type": "string",
+        "default": "",
+        "hint": "可填 AstrBot 所在环境中 cards.cdb 的绝对路径。留空使用插件数据目录中的卡库，缺失时在首次开局下载"
+      }
+    }
+  },
   "galatea_link": {
     "description": "Galatea Link 对局接入",
     "type": "object",

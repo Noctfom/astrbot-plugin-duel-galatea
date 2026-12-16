@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 import random
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 class DuelSimulator:
     def __init__(self):

@@ -14,6 +14,9 @@ import random
 import re
 import asyncio
 import copy
+from dataclasses import asdict
+from functools import partial
+from pathlib import Path
 from typing import Any, Dict, List, Mapping
 import aiohttp
 import html
@@ -43,6 +46,9 @@ from .duel_simulator import DuelSimulator #引入 DuelSimulator
 from .banlist_manager import BanlistManager #引入 BanlistManager
 from .galatea_link_bridge import GalateaBridgeSettings, GalateaLinkBridge
 from .galatea_agent_tools import lookup_card_for_agent
+from .guess_card import GuessCardGame, GuessCardSettings, GuessResult, Scope
+from .guess_card_board import LEGEND as GUESS_CARD_LEGEND, render_guess_art, render_guess_board
+from .guess_card_data import GuessCardCatalogSource, GuessCardDataError
 from .astrbot_tool_compat import (
     build_named_tool_set,
     build_plain_chat_context,
@@ -224,7 +230,7 @@ class YugiohCardSearcher:
             info.append("🔸 灵摆效果:\n{}".format(pdesc))
 
     def format_search_results(
-        self, results: List[Dict], page: int, user_id: str
+        self, results: List[Dict], page: int, *, can_select: bool = True
     ) -> str:
         page_size = 10
         start_idx = (page - 1) * page_size
@@ -243,9 +249,10 @@ class YugiohCardSearcher:
             type_map = {"monster": "[怪兽]", "spell": "[魔法]", "trap": "[陷阱]"}
             type_tag = type_map.get(card_type, "")
             output.append("{}. {} {}".format(i, name, type_tag))
-        output.append(
-            "\n💡 请输入 /查卡序号 [序号] 查看详细信息，或使用 /查卡换页 [页码] 切换页面"
-        )
+        if can_select:
+            output.append("\n💡 请输入 /查卡序号 [序号] 查看详细信息，或使用 /查卡换页 [页码] 切换页面")
+        else:
+            output.append("\n无法识别当前用户，请使用完整卡名或卡密查询。")
         return "\n".join(output)
     
     # === 新增：HTML 获取与解析方法 ===
@@ -320,10 +327,24 @@ class YugiohCardSearcher:
         return text.strip()
 
 
+def _card_lookup_key(event: AstrMessageEvent) -> tuple[str, str, str] | None:
+    platform, actor = event.get_platform_id(), event.get_sender_id()
+    if not platform or not actor:
+        return None
+    return str(platform), str(event.get_group_id() or ""), str(actor)
+
+
+def _guess_card_scope(event: AstrMessageEvent) -> Scope | None:
+    platform, actor, group = event.get_platform_id(), event.get_sender_id(), event.get_group_id()
+    if not platform or not actor:
+        return None
+    return (str(platform), "group" if group else "private", str(group or actor))
+
+
 class DuelGalateaPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
         super().__init__(context, config)
-        self.config = config or {}
+        self.config = config if config is not None else {}
         self.card_searcher = YugiohCardSearcher()
         self.search_sessions = {}
         self.last_viewed_cards = {}
@@ -359,6 +380,20 @@ class DuelGalateaPlugin(Star):
         # 实例化 YDKManager
         self.ydk_manager = YDKManager(str(self.data_dir), self.plugin_source_dir)
 
+        try:
+            guess_settings = GuessCardSettings.from_mapping(self.config.get("guess_card") or {})
+        except (TypeError, ValueError) as error:
+            logger.warning(f"猜卡配置无效，使用默认值: {error}")
+            guess_settings = GuessCardSettings()
+        self.guess_card_font_dirs = (Path(self.data_dir), Path(self.plugin_source_dir))
+        self.guess_card_game = GuessCardGame(GuessCardCatalogSource(
+            Path(self.data_dir),
+            Path(self.plugin_source_dir) / "guess_card_pool.json",
+            self.card_searcher.session,
+            guess_settings.database_path,
+        ), guess_settings, search_card=self.card_searcher.search_card)
+        self._settings_lock = asyncio.Lock()
+
         # 实例化 DeckBreakdownManager (传入 ydk_manager)
         self.deck_breakdown = DeckBreakdownManager(
             str(self.data_dir), self.plugin_source_dir, self.ydk_manager
@@ -373,20 +408,23 @@ class DuelGalateaPlugin(Star):
         self._active_game_chat_tasks: set[asyncio.Task] = set()
         self._pending_duel_summaries: dict[str, dict[str, Any]] = {}
         self._last_duel_summaries: dict[str, dict[str, Any]] = {}
-        self.galatea_bridge = GalateaLinkBridge(
-            GalateaBridgeSettings.from_mapping(self.config),
-            self._send_galatea_notification,
-            logger,
-            decision_handler=self._handle_remote_decision,
-            game_chat_handler=self._handle_remote_game_chat,
-            duel_summary_handler=self._store_duel_summary,
-        )
+        self.galatea_bridge = self._create_galatea_bridge(GalateaBridgeSettings.from_mapping(self.config))
         self.ydk_manager.set_link_sync_callback(
             self._sync_toolbox_deck_to_link
         )
         self._remote_decision_events: dict[tuple[str, int], dict[str, Any]] = {}
         self._register_galatea_agent_tools()
         self._register_galatea_page_apis()
+
+    def _create_galatea_bridge(self, settings: GalateaBridgeSettings) -> GalateaLinkBridge:
+        return GalateaLinkBridge(
+            settings,
+            self._send_galatea_notification,
+            logger,
+            decision_handler=self._handle_remote_decision,
+            game_chat_handler=self._handle_remote_game_chat,
+            duel_summary_handler=self._store_duel_summary,
+        )
 
     # 启动 AstrBot 到 Link 的后台心跳
     async def initialize(self):
@@ -561,7 +599,7 @@ class DuelGalateaPlugin(Star):
 
     # 注册 AstrBot Pages 使用的管理接口
     def _register_galatea_page_apis(self) -> None:
-        if not hasattr(self.context, "register_web_api"):
+        if json_response is None or not hasattr(self.context, "register_web_api"):
             return
         prefix = "astrbot_plugin_duel_galatea/link"
         self.context.register_web_api(
@@ -606,6 +644,72 @@ class DuelGalateaPlugin(Star):
             ["POST"],
             "立即检查 Galatea Link 连接",
         )
+        self.context.register_web_api(
+            "/astrbot_plugin_duel_galatea/guess-card/settings",
+            self._page_guess_card_settings,
+            ["GET"],
+            "读取猜卡设置",
+        )
+        self.context.register_web_api(
+            "/astrbot_plugin_duel_galatea/guess-card/settings/save",
+            self._page_guess_card_settings_save,
+            ["POST"],
+            "保存猜卡设置",
+        )
+
+    async def _persist_config(self) -> None:
+        save_async = getattr(self.config, "save_config_async", None)
+        saved = await save_async() if callable(save_async) else self.config.save_config()
+        if saved is False:
+            raise RuntimeError("配置保存被其他更新取代")
+
+    async def _save_plugin_section(self, key: str, values: dict, *, activate=None) -> None:
+        """Called under _settings_lock because AstrBot saves the entire plugin configuration."""
+        had_key, previous = key in self.config, self.config.get(key)
+        self.config[key] = values
+        committed = False
+        try:
+            await self._persist_config()
+            committed = True
+            if activate is not None:
+                await activate()
+        except (Exception, asyncio.CancelledError):
+            if had_key:
+                self.config[key] = previous
+            else:
+                self.config.pop(key, None)
+            if committed:
+                await self._persist_config()
+            raise
+
+    async def _page_guess_card_settings(self):
+        return json_response(asdict(self.guess_card_game.settings))
+
+    async def _page_guess_card_settings_save(self):
+        payload = await request.json(default=None)
+        if not isinstance(payload, Mapping):
+            return error_response("猜卡设置必须是 JSON 对象。", status_code=400)
+        async with self._settings_lock:
+            current = self.guess_card_game.settings
+            source = self.guess_card_game.source
+            try:
+                settings = GuessCardSettings.from_mapping({**asdict(current), **payload})
+                if settings.database_path != current.database_path:
+                    source = GuessCardCatalogSource(source.data_dir, source.pool_file, source.session,
+                                                    settings.database_path)
+                    if settings.database_path:
+                        await source.load()
+            except (GuessCardDataError, RuntimeError, TypeError, ValueError) as error:
+                return error_response(str(error), status_code=400)
+
+            try:
+                await self._save_plugin_section("guess_card", asdict(settings))
+            except Exception as error:
+                logger.warning(f"保存猜卡设置失败: {error}")
+                return error_response("猜卡设置保存失败。", status_code=500)
+            self.guess_card_game.source = source
+            self.guess_card_game.settings = settings
+            return await self._page_guess_card_settings()
 
     # 返回 Pages 所需的桥接和远程 Link 状态
     async def _page_link_status(self):
@@ -638,15 +742,15 @@ class DuelGalateaPlugin(Star):
 
     # 保存 Pages 提交的全部插件桥接设置并重建连接
     async def _page_plugin_settings_save(self):
-        try:
+        payload = await request.json(default={})
+        if not isinstance(payload, Mapping):
+            return error_response("插件设置必须是 JSON 对象", status_code=400)
+        async with self._settings_lock:
             if self.galatea_bridge.is_running:
                 return error_response(
                     "请先停止 Link 对局再修改插件连接设置",
                     status_code=409,
                 )
-            payload = await request.json(default={})
-            if not isinstance(payload, Mapping):
-                return error_response("插件设置必须是 JSON 对象", status_code=400)
             current = dict(self.config.get("galatea_link", {}))
             allowed = {
                 "enabled",
@@ -677,28 +781,23 @@ class DuelGalateaPlugin(Star):
                 current["api_token"] = ""
             elif payload.get("api_token"):
                 current["api_token"] = str(payload["api_token"]).strip()
-            updated = GalateaBridgeSettings.from_mapping({"galatea_link": current})
-            await self.galatea_bridge.terminate()
-            self.config["galatea_link"] = current
-            save_async = getattr(self.config, "save_config_async", None)
-            if callable(save_async):
-                await save_async()
-            else:
-                save = getattr(self.config, "save_config", None)
-                if callable(save):
-                    save()
-            self.galatea_bridge = GalateaLinkBridge(
-                updated,
-                self._send_galatea_notification,
-                logger,
-                decision_handler=self._handle_remote_decision,
-                game_chat_handler=self._handle_remote_game_chat,
-                duel_summary_handler=self._store_duel_summary,
-            )
-            await self.galatea_bridge.initialize()
+            try:
+                updated = GalateaBridgeSettings.from_mapping({"galatea_link": current})
+                candidate = self._create_galatea_bridge(updated)
+            except (TypeError, ValueError) as error:
+                return error_response(str(error), status_code=400)
+            try:
+                await self._save_plugin_section("galatea_link", current, activate=candidate.initialize)
+            except (Exception, asyncio.CancelledError) as error:
+                await candidate.terminate()
+                if isinstance(error, asyncio.CancelledError):
+                    raise
+                logger.warning(f"保存 Link 设置失败: {type(error).__name__}")
+                return error_response("Link 设置保存失败，当前连接已保留。", status_code=500)
+            previous = self.galatea_bridge
+            self.galatea_bridge = candidate
+            await previous.terminate()
             return await self._page_plugin_settings()
-        except Exception as error:
-            return error_response(str(error), status_code=400)
 
     # 立即执行一次插件到 Link 的鉴权和心跳检查
     async def _page_link_connection_check(self):
@@ -979,10 +1078,11 @@ class DuelGalateaPlugin(Star):
     @filter.llm_tool(name="galatea_link_start_duel")
     async def galatea_link_start_tool(self, event: AstrMessageEvent):
         """启动已经配置好的 Galatea Link 决斗会话"""
-        return await self.galatea_bridge.start(
-            event.unified_msg_origin,
-            event,
-        )
+        return await self._start_galatea_link(event)
+
+    async def _start_galatea_link(self, event: AstrMessageEvent):
+        async with self._settings_lock:
+            return await self.galatea_bridge.start(event.unified_msg_origin, event)
 
     # 让 AstrBot 主智能体停止当前 Link 决斗
     @filter.llm_tool(name="galatea_link_stop_duel")
@@ -1372,10 +1472,7 @@ class DuelGalateaPlugin(Star):
     async def galatea_ai_start(self, event: AstrMessageEvent):
         """启动 Galatea Link 对局连接"""
         try:
-            await self.galatea_bridge.start(
-                event.unified_msg_origin,
-                event,
-            )
+            await self._start_galatea_link(event)
             yield event.plain_result(
                 "✅ Galatea Link 已创建后台任务\n" + self._format_galatea_status()
             )
@@ -1604,6 +1701,7 @@ class DuelGalateaPlugin(Star):
 
     # 在插件停用或热重载时关闭全部异步资源
     async def terminate(self):
+        await self.guess_card_game.close()
         await self.galatea_bridge.terminate()
         if self.card_searcher:
             await self.card_searcher.close()
@@ -1706,23 +1804,24 @@ class DuelGalateaPlugin(Star):
             return f"umo_{digest}"
         raise RuntimeError("无法识别当前会话身份，为保护卡组隐私已拒绝操作")
     
+    def _remember_card(self, event: AstrMessageEvent, card_id: str, detail: dict, fallback: str = "未知"):
+        key = _card_lookup_key(event)
+        if key is not None:
+            self.last_viewed_cards[key] = {
+                "card_id": str(card_id),
+                "card_name": detail.get("cn_name", fallback),
+                "card_data": detail,
+            }
+
     async def _send_card_detail(self, event: AstrMessageEvent, card_id: str, card_name_fallback: str = "未知"):
         """获取详情、更新缓存、拼接G点信息并发送"""
-        user_id = getattr(event.message_obj, "sender_id", "unknown") # 获取用户ID用于缓存
-        
         # 1. 获取详情
         detail = await self.card_searcher.get_card_detail(str(card_id))
         if "error" in detail:
             await event.send(event.plain_result(f"获取详情失败: {detail['error']}"))
             return
 
-        # 2. === 关键：更新最后查看的卡片缓存 ===
-        # 这样 /发送高清卡图、/查裁定 都能用了
-        self.last_viewed_cards[user_id] = {
-            "card_id": str(card_id),
-            "card_name": detail.get("cn_name", card_name_fallback),
-            "card_data": detail,
-        }
+        self._remember_card(event, card_id, detail, card_name_fallback)
 
         # 3. 格式化基础文本
         formatted_detail = self.card_searcher.format_card_info(detail)
@@ -1737,23 +1836,20 @@ class DuelGalateaPlugin(Star):
         if tags:
             formatted_detail += "\n" + " | ".join(tags)
 
-        # 5. 下载图片并发送
-        chain = []
-        local_img = await self.ydk_manager._download_image(self.card_searcher.session, str(card_id))
-        if local_img:
-            temp_path = os.path.join(self.ydk_manager.images_dir, f"temp_{card_id}.jpg")
-            local_img.save(temp_path)
-            chain.append(Comp.Image.fromFileSystem(temp_path))
-        
-        chain.append(Comp.Plain(formatted_detail))
-        await event.send(event.chain_result(chain))
+        card_image = await self.ydk_manager.download_card_image(self.card_searcher.session, card_id)
+        if card_image:
+            try:
+                await event.send(event.chain_result([Comp.Image.fromBytes(card_image), Comp.Plain(formatted_detail)]))
+                return
+            except Exception as error:
+                logger.debug(f"查卡原图发送失败: {type(error).__name__}")
+        await event.send(event.plain_result(formatted_detail))
 
     # ... (Command handlers start here) ...
 
     @filter.command("查卡", alias={"/查卡"})
     async def handle_cha_ka(self, event: AstrMessageEvent):
         message_text = event.get_message_str().strip()
-        user_id = getattr(event.message_obj, "sender_id", "unknown")
         parts = message_text.split() if message_text else []
 
         if len(parts) <= 1:
@@ -1776,13 +1872,10 @@ class DuelGalateaPlugin(Star):
                 return
             # ==========================
 
-            self.search_sessions[user_id] = {
-                "results": results,
-                "current_page": 1,
-                "page_size": 10,
-                "query": query,
-            }
-            response_text = self.card_searcher.format_search_results(results, 1, user_id)
+            key = _card_lookup_key(event)
+            if key is not None:
+                self.search_sessions[key] = {"results": results}
+            response_text = self.card_searcher.format_search_results(results, 1, can_select=key is not None)
             await event.send(event.plain_result(response_text))
         else:
             await event.send(event.plain_result("⚠️ 未找到与'{}'相关的卡片".format(query)))
@@ -1791,7 +1884,7 @@ class DuelGalateaPlugin(Star):
     async def handle_change_page(self, event: AstrMessageEvent):
         """切换到对应查卡页码"""
         message_text = event.get_message_str().strip()
-        user_id = getattr(event.message_obj, "sender_id", "unknown")
+        key = _card_lookup_key(event)
         parts = message_text.split()
 
         page_str = parts[1] if len(parts) > 1 else ""
@@ -1800,20 +1893,20 @@ class DuelGalateaPlugin(Star):
             return
 
         page = int(page_str)
-        if user_id not in self.search_sessions:
+        if key not in self.search_sessions:
             await event.send(event.plain_result("没有正在进行的搜索会话"))
             return
 
-        session = self.search_sessions[user_id]
+        session = self.search_sessions[key]
         results = session["results"]
-        response_text = self.card_searcher.format_search_results(results, page, user_id)
+        response_text = self.card_searcher.format_search_results(results, page)
         await event.send(event.plain_result(response_text))
 
     @filter.command("查卡序号", alias={"/查卡序号"})
     async def handle_select_card(self, event: AstrMessageEvent):
         """查询对应序号卡片"""
         message_text = event.get_message_str().strip()
-        user_id = getattr(event.message_obj, "sender_id", "unknown")
+        key = _card_lookup_key(event)
         parts = message_text.split()
 
         card_number_str = parts[1] if len(parts) > 1 else ""
@@ -1822,11 +1915,11 @@ class DuelGalateaPlugin(Star):
             return
 
         card_number = int(card_number_str)
-        if user_id not in self.search_sessions:
+        if key not in self.search_sessions:
             await event.send(event.plain_result("请先搜索卡片"))
             return
 
-        session = self.search_sessions[user_id]
+        session = self.search_sessions[key]
         results = session["results"]
 
         if 1 <= card_number <= len(results):
@@ -1841,7 +1934,7 @@ class DuelGalateaPlugin(Star):
     @filter.command("发送高清卡图", alias={"/发送高清卡图"})
     async def handle_send_image(self, event: AstrMessageEvent):
         """发送上一次查询的卡片大图，或直接输入卡密查询"""
-        user_id = getattr(event.message_obj, "sender_id", "unknown")
+        key = _card_lookup_key(event)
         parts = event.get_message_str().strip().split()
         card_id_str = parts[1] if len(parts) > 1 else ""
 
@@ -1850,13 +1943,13 @@ class DuelGalateaPlugin(Star):
                 await event.send(event.plain_result("卡片密码必须是数字"))
                 return
             card_id = card_id_str
-        elif user_id in self.last_viewed_cards:
-            card_id = self.last_viewed_cards[user_id]["card_id"]
+        elif key in self.last_viewed_cards:
+            card_id = self.last_viewed_cards[key]["card_id"]
         else:
             await event.send(event.plain_result("请先查看卡片详情"))
             return
 
-        image_url = "https://cdn.233.momobako.com/ygopro/pics/{}.jpg".format(card_id)
+        image_url = self.ydk_manager.card_image_url(card_id)
         try:
             await event.send(event.image_result(image_url))
         except:
@@ -1867,14 +1960,14 @@ class DuelGalateaPlugin(Star):
     @filter.command("查询卡盒", alias=["/查询卡盒", "查卡盒", "/查卡盒"])
     async def handle_query_packs(self, event: AstrMessageEvent):
         """查询当前卡片的收录卡盒信息"""
-        user_id = getattr(event.message_obj, "sender_id", "unknown")
+        key = _card_lookup_key(event)
         
         # 1. 检查是否有缓存的卡片
-        if user_id not in self.last_viewed_cards:
+        if key not in self.last_viewed_cards:
             await event.send(event.plain_result("⚠️ 请先使用 /查卡 或 /查卡序号 查看一张卡片。"))
             return
             
-        card_info = self.last_viewed_cards[user_id]
+        card_info = self.last_viewed_cards[key]
         card_id = card_info["card_id"]
         card_name = card_info["card_name"]
         
@@ -1904,14 +1997,14 @@ class DuelGalateaPlugin(Star):
     @filter.command("查询裁定", alias=["/查询裁定", "查裁定", "/查裁定", "/查询FAQ", "查询FAQ", "/查FAQ", "查FAQ"])
     async def handle_query_rulings(self, event: AstrMessageEvent):
         """查询当前卡片的官方裁定(Q&A)"""
-        user_id = getattr(event.message_obj, "sender_id", "unknown")
+        key = _card_lookup_key(event)
         
         # 1. 检查缓存
-        if user_id not in self.last_viewed_cards:
+        if key not in self.last_viewed_cards:
             await event.send(event.plain_result("⚠️ 请先使用 /查卡 或 /查卡序号 查看一张卡片。"))
             return
             
-        card_info = self.last_viewed_cards[user_id]
+        card_info = self.last_viewed_cards[key]
         card_id = card_info["card_id"]
         card_name = card_info["card_name"]
         
@@ -1970,12 +2063,7 @@ class DuelGalateaPlugin(Star):
                     ]
                     await event.send(event.chain_result(message_chain))
 
-                    user_id = getattr(event.message_obj, "sender_id", "unknown")
-                    self.last_viewed_cards[user_id] = {
-                        "card_id": str(random_card_id),
-                        "card_name": detail_result.get("cn_name", "未知"),
-                        "card_data": detail_result,
-                    }
+                    self._remember_card(event, random_card_id, detail_result)
                     return  # 成功则退出
             except Exception as e:
                 logger.error(f"随机抽取异常: {e}")
@@ -2000,6 +2088,162 @@ class DuelGalateaPlugin(Star):
             Comp.Plain("\n" + message_text),
         ]
         await event.send(event.chain_result(message_chain))
+
+    @filter.command("猜卡")
+    async def guess_card_command(self, event: AstrMessageEvent, arguments: GreedyStr):
+        """游戏王猜卡。输入卡名或卡密答题，支持开局、提示、状态和放弃。"""
+        head, _, tail = arguments.partition(" ")
+        controls = {"提示": "hint", "状态": "status", "放弃": "give_up"}
+        if head == "开局":
+            await self._handle_guess_card(event, "start", mode=tail)
+        elif head == "答":
+            await self._handle_guess_card(event, "guess", guess=tail)
+        elif head in controls:
+            await self._handle_guess_card(event, controls[head])
+        elif arguments:
+            await self._handle_guess_card(event, "guess", guess=arguments)
+        else:
+            await event.send(event.plain_result(
+                "游戏王猜卡\n/猜卡 开局 [预选/全随机]\n/猜卡 <卡名或卡密>\n"
+                "/猜卡 提示\n/猜卡 状态\n/猜卡 放弃"
+            ))
+        event.stop_event()
+
+    @filter.llm_tool(name="galatea_guess_card")
+    async def guess_card_tool(self, event: AstrMessageEvent, action: str, mode: str = ""):
+        """在当前群或私聊里玩游戏王猜卡，操作结果和猜测表会直接发给玩家。
+
+        只在用户明确请求以下游戏操作时调用。答题使用「猜卡 卡名或卡密」指令。
+
+        Args:
+            action(string): start 开局，hint 提示，status 状态，give_up 放弃并揭晓
+            mode(string): 开局时可选 featured 预选或 random 全随机，省略时使用配置中的默认题库
+        """
+        action = str(action or "").strip().casefold()
+        mode = str(mode or "")
+        if action == "guess":
+            return "请让玩家发送「猜卡 卡名」或「猜卡 卡密」指令答题。"
+        if action not in {"start", "hint", "status", "give_up"}:
+            return "可用操作为 start、hint、status 和 give_up。"
+        await self._handle_guess_card(event, action, mode=mode)
+
+    async def _handle_guess_card(
+        self, event: AstrMessageEvent, action: str, *, guess: str = "", mode: str = "",
+    ) -> None:
+        scope = _guess_card_scope(event)
+        if scope is None:
+            await event.send(event.plain_result("无法识别当前会话，请在支持的群聊或私聊中使用猜卡。"))
+            return
+        message_id = str(getattr(event.message_obj, "message_id", "") or "")
+        async with self.guess_card_game.turn_lock(scope):
+            if event.get_extra("galatea_guess_card_handled"):
+                return
+            event.set_extra("galatea_guess_card_handled", True)
+            if self.guess_card_game.accept_message(scope, message_id):
+                try:
+                    on_timeout = None
+                    if action == "start":
+                        # Keep only the AstrBot address, never a live event or quoted message.
+                        on_timeout = partial(self._send_guess_card_result, event.unified_msg_origin, scope)
+                    result = await self.guess_card_game.play(
+                        scope, str(event.get_sender_id()), action, guess=guess, mode=mode,
+                        is_admin=event.is_admin(), actor_name=event.get_sender_name(),
+                        on_timeout=on_timeout,
+                    )
+                except GuessCardDataError as error:
+                    logger.warning(f"猜卡数据加载失败: {error.__cause__ or error}")
+                    result = GuessResult(str(error))
+                await self._send_guess_card_result(event, scope, result)
+
+    async def _guess_card_feedback(self, event: AstrMessageEvent, scope: Scope, result: GuessResult) -> str:
+        if not (self.guess_card_game.settings.agent_feedback and result.allow_agent_feedback):
+            return ""
+        try:
+            async with asyncio.timeout(4):
+                umo = event.unified_msg_origin
+                provider = await self.context.get_current_chat_provider_id(umo=umo)
+                persona = await self._get_astr_persona_prompt(umo, event)
+                response = await self.context.llm_generate(
+                    chat_provider_id=provider,
+                    system_prompt=(persona + "\n\n" if persona else "") + (
+                        "你是猜卡游戏的主持人。程序会展示权威判定和提示，请只写一句简短的主持人配文。"
+                        "按给定结果回应。不要猜测或说出新的卡名，不要提供额外线索，也不要修改正误。"
+                    ),
+                    prompt=json.dumps({"公开结果": result.text}, ensure_ascii=False),
+                )
+        except Exception as error:
+            logger.debug(f"猜卡主智能体配文不可用: {type(error).__name__}")
+            return ""
+        raw = str(getattr(response, "completion_text", "") or "")
+        text = " ".join(raw.split()).strip()
+        if (len(text) > 70 or is_llm_failure_response(getattr(response, "role", ""), text)
+                or text in result.text or self.guess_card_game.mentions_answer(scope, text)):
+            return ""
+        return text
+
+    async def _send_guess_card_result(
+        self, target: AstrMessageEvent | str, scope: Scope, result: GuessResult,
+    ) -> None:
+        async def send(message: str, images=()) -> None:
+            components = [Comp.Plain(message), *images]
+            if isinstance(target, str):
+                async with asyncio.timeout(15):
+                    delivered = await self.context.send_message(target, MessageChain(chain=components))
+                if delivered is False:
+                    raise RuntimeError("猜卡所在平台不可用")
+            else:
+                await target.send(target.chain_result(components) if images else target.plain_result(message))
+
+        feedback = "" if isinstance(target, str) else await self._guess_card_feedback(target, scope, result)
+        text = f"{result.text}\n{feedback}" if feedback else result.text
+        board_image = None
+        if result.board is not None:
+            try:
+                image = await asyncio.to_thread(render_guess_board, result.board, self.guess_card_font_dirs)
+                if image:
+                    board_image = Comp.Image.fromBytes(image)
+            except Exception as error:
+                logger.warning(f"猜卡表格渲染失败: {type(error).__name__}")
+        card_image = None
+        hint = result.art_hint
+        reveal_image = result.revealed_card_id is not None and self.guess_card_game.settings.show_card_image
+        if hint is not None or reveal_image:
+            try:
+                async with asyncio.timeout(4):
+                    session = self.card_searcher.session
+                    if hint is not None:
+                        variant = "!artp" if hint.pendulum else "!art"
+                        art = await self.ydk_manager.download_card_image(session, hint.card_id, variant)
+                        image = await asyncio.to_thread(render_guess_art, art, hint) if art else None
+                    else:
+                        image = await self.ydk_manager.download_card_image(session, result.revealed_card_id)
+                    if image:
+                        card_image = Comp.Image.fromBytes(image)
+            except Exception as error:
+                logger.debug(f"猜卡卡图不可用: {type(error).__name__}")
+
+        board_text = ""
+        if result.board is not None:
+            board_text += "\n" + result.board.as_text()
+            if result.board.rows:
+                board_text += "\n" + GUESS_CARD_LEGEND
+        fallback = "暂时无法显示插画，可以继续获取其他线索。" if hint is not None else text
+        variants = []
+        if card_image is not None:
+            images = [card_image, board_image] if board_image is not None else [card_image]
+            variants.append((text if board_image is not None else text + board_text, images))
+        if board_image is not None:
+            variants.append((fallback, [board_image]))
+        for message, images in variants:
+            try:
+                await send(message, images)
+            except Exception as error:
+                logger.debug(f"猜卡图片发送失败，尝试回退: {type(error).__name__}")
+                continue
+            if hint is not None and images[0] is card_image:
+                self.guess_card_game.mark_art_shown(scope, hint)
+            return
+        await send(fallback + board_text)
 
     # ================= T表/卡组/OCG 相关指令 =================
 
@@ -2386,9 +2630,9 @@ class DuelGalateaPlugin(Star):
         target_session = f"user_{sender_id}"
         
         if self.ydk_manager.copy_ydk_from_session(src_session, target_session):
-            await event.send(event.plain_result(f"✅ 卡组已转存至您的私人空间！\n您现在可以在任何地方使用 /卡组起手 来练习这套卡组。"))
+            await event.send(event.plain_result("✅ 卡组已转存至您的私人空间！\n您现在可以在任何地方使用 /卡组起手 来练习这套卡组。"))
         else:
-            await event.send(event.plain_result(f"⚠️ 当前群聊没有缓存的卡组文件。请先使用 /MD查卡组 或 /接收ydk文本。"))
+            await event.send(event.plain_result("⚠️ 当前群聊没有缓存的卡组文件。请先使用 /MD查卡组 或 /接收ydk文本。"))
 
     @filter.command("卡组分享", alias=["/卡组分享", "/分享卡组", "分享卡组"])
     async def handle_deck_share(self, event: AstrMessageEvent):
@@ -2449,7 +2693,7 @@ class DuelGalateaPlugin(Star):
         
         # 4. 还是没有（私没有，且群也没有/不在群）
         if not main:
-            await event.send(event.plain_result(f"⚠️ 无法启动决斗。\n请先导入卡组（私聊发送YDK），或者等待群友分享卡组。"))
+            await event.send(event.plain_result("⚠️ 无法启动决斗。\n请先导入卡组（私聊发送YDK），或者等待群友分享卡组。"))
             return
             
         # 5. 初始化并抽卡
@@ -2742,7 +2986,7 @@ class DuelGalateaPlugin(Star):
         """发送插件功能总览 (全指令收录 v1.4.0)"""
         
         help_text = [
-            "Duel_galatea 游戏王工具箱 v1.4.1",
+            "Duel Galatea 游戏王工具箱",
             "================================",
             "🔍 **基础查卡**",
             "• `/查卡 <卡名>` : 查询卡片详情、价格、G点及状态",
@@ -2753,6 +2997,10 @@ class DuelGalateaPlugin(Star):
             "• `/查询裁定` : 查看官方Q&A (新!)",
             "• `/查询卡盒` : 查看收录信息 (新!)",
             "• `/发动王牌圣杯` : 扔硬币！！！！",
+            "",
+            "🧩 **游戏王猜卡**",
+            "• `/猜卡 开局 [预选/全随机]` 后，用 `/猜卡 <卡名或卡密>` 答题",
+            "• `/猜卡 提示`、`/猜卡 状态`、`/猜卡 放弃`",
             "",
             "⚔️ **决斗模拟**",
             "• `/卡组起手` : 模拟起手5张 (优先私有，其次群组)",

@@ -15,6 +15,17 @@ header span, .hint { color: var(--muted); }
 .card-title p { margin: 0; color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
 button { border: 1px solid var(--accent); border-radius: 8px; padding: 8px 14px; background: var(--accent); color: #fff; cursor: pointer; font: inherit; font-weight: 650; }
 .secondary { background: var(--card); color: var(--accent); }
+.page-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 20px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.page-tabs button[aria-selected="false"] { color: var(--muted); background: var(--card); border-color: var(--line); }
+.page-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+html[data-theme="dark"] .page-tabs button[aria-selected="true"], html[data-theme="dark"] #saveGuessSettings { color: var(--bg); }
+[role="tabpanel"][hidden] { display: none; }
+#guessControls { border: 0; min-width: 0; padding: 0; }
+.form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.form-actions output { color: var(--muted); }
+.form-actions output[data-error] { color: #a13e3e; }
+html[data-theme="dark"] .form-actions output[data-error] { color: #ffaaaa; }
+button:disabled { opacity: .55; cursor: default; }
 .badge { display: inline-flex; align-items: center; min-height: 28px; padding: 4px 9px; border-radius: 999px; font-size: 12px; font-weight: 650; }
 .badge.success { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
 .badge.danger { background: #f8e7e7; color: #9e3f3f; }

@@ -2,7 +2,7 @@
   "pages": {
     "link-control": {
       "title": "Galatea Link 控制台",
-      "description": "配置插件连接、查看双向状态并设置下一次远程决斗"
+      "description": "管理 Link 接入、插件配置和游戏王猜卡"
     }
   }
 }

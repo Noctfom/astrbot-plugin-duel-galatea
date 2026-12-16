@@ -4,9 +4,7 @@ import json
 import aiohttp
 import asyncio
 import math
-import re # 新增正则
-from typing import Dict, List, Tuple, Optional, Any
-from aiohttp import TCPConnector 
+from typing import Dict, List, Tuple, Any
 from astrbot.api.all import logger
 
 
@@ -91,7 +89,7 @@ class BanlistManager:
                         return False, "API 返回非 JSON，可能被拦截", []
                 
                 if res_json.get("Success") != "Success":
-                    return False, f"API 逻辑错误", []
+                    return False, "API 逻辑错误", []
 
                 total_results = res_json["Result"]["TotalResults"]
                 total_pages = math.ceil(total_results / 100)

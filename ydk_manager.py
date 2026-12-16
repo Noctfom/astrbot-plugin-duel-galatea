@@ -321,16 +321,30 @@ class YDKManager:
             logger.error(f"YDK Load Error: {e}")
             return [], [], []
 
-    async def _download_image(self, session: aiohttp.ClientSession, card_id: str) -> Optional[Image.Image]:
-        """按 ID 下载图片"""
-        url = f"https://cdn.233.momobako.com/ygopro/pics/{card_id}.jpg!thumb2"
+    @staticmethod
+    def card_image_url(card_id: str | int, variant: str = "") -> str:
+        return f"https://cdn.233.momobako.com/ygopro/pics/{card_id}.jpg{variant}"
+
+    async def download_card_image(self, session: aiohttp.ClientSession, card_id: str | int,
+                                  variant: str = "") -> bytes | None:
+        url = self.card_image_url(card_id, variant)
         try:
             async with session.get(url, timeout=10, ssl=False) as resp:
-                if resp.status == 200:
-                    data = await resp.read()
-                    return Image.open(BytesIO(data))
-        except: pass
+                if resp.status == 200 and resp.content_type.startswith("image/"):
+                    return await resp.read()
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return None
         return None
+
+    async def _download_image(self, session: aiohttp.ClientSession, card_id: str) -> Optional[Image.Image]:
+        """下载用来绘制卡组图片的缩略图。"""
+        data = await self.download_card_image(session, card_id, "!thumb2")
+        if data is None:
+            return None
+        try:
+            return Image.open(BytesIO(data))
+        except (OSError, ValueError):
+            return None
 
     async def draw_deck_image(self, session_id: str, deck_name: str = "YDK Deck") -> Optional[str]:
         """根据当前缓存的 YDK 绘制图片 (异步非阻塞版)"""
