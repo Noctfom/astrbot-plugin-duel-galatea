@@ -26,7 +26,7 @@
         "description": "揭晓时附上卡图",
         "type": "bool",
         "default": true,
-        "hint": "与查卡功能使用同一卡图源"
+        "hint": "与查卡功能使用同一百鸽高清图源"
       },
       "agent_feedback": {
         "description": "使用主智能体人格生成猜卡配文",

@@ -1846,16 +1846,16 @@ class DuelGalateaPlugin(Star):
     async def _send_original_card(
         self, event: AstrMessageEvent, card_id: str | int, caption: str = "",
     ) -> None:
-        url = self.ydk_manager.card_image_url(card_id)
         try:
             image = await self._original_card_image(card_id)
             if image is not None:
-                # 高清卡图同时给出源文件入口，避免聊天平台二次压缩影响下载。
-                await event.send(event.chain_result([image, Comp.Plain(caption or f"\n原图：{url}")]))
-                return
+                chain = [image, Comp.Plain(caption)] if caption else [image]
+                if await event.send(event.chain_result(chain)) is not False:
+                    return
         except Exception as error:
             logger.debug(f"卡图发送失败: {type(error).__name__}")
-        await event.send(event.plain_result(f"{caption}\n原图：{url}".strip()))
+        url = self.ydk_manager.card_image_url(card_id)
+        await event.send(event.plain_result(f"{caption}\n原图：{url}" if caption else url))
 
     # ... (Command handlers start here) ...
 
@@ -2989,7 +2989,7 @@ class DuelGalateaPlugin(Star):
             "• `/查卡 <卡名>` : 查询卡片详情、价格、G点及状态",
             "• `/查卡序号 <数字>` : 选中特定卡片",
             "• `/查卡换页 <数字>` : 跳转到指定查卡页码",
-            "• `/发送高清卡图` : 获取上一张卡的大图",
+            "• `/发送高清卡图` : 获取上次查看或指定卡密的高清卡图",
             "• `/随机一卡` : 每日一抽",
             "• `/查询裁定` : 查看官方Q&A (新!)",
             "• `/查询卡盒` : 查看收录信息 (新!)",
