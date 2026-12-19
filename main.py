@@ -1836,14 +1836,26 @@ class DuelGalateaPlugin(Star):
         if tags:
             formatted_detail += "\n" + " | ".join(tags)
 
-        card_image = await self.ydk_manager.download_card_image(self.card_searcher.session, card_id)
-        if card_image:
-            try:
-                await event.send(event.chain_result([Comp.Image.fromBytes(card_image), Comp.Plain(formatted_detail)]))
-                return
-            except Exception as error:
-                logger.debug(f"查卡原图发送失败: {type(error).__name__}")
-        await event.send(event.plain_result(formatted_detail))
+        await self._send_original_card(event, card_id, formatted_detail)
+
+    async def _original_card_image(self, card_id: str | int) -> Comp.Image | None:
+        """直接封装 CDN 原始字节，不经过缩略图或重新编码。"""
+        data = await self.ydk_manager.download_card_image(self.card_searcher.session, card_id)
+        return Comp.Image.fromBytes(data) if data else None
+
+    async def _send_original_card(
+        self, event: AstrMessageEvent, card_id: str | int, caption: str = "",
+    ) -> None:
+        try:
+            image = await self._original_card_image(card_id)
+            if image is not None:
+                chain = [image, Comp.Plain(caption)] if caption else [image]
+                if await event.send(event.chain_result(chain)) is not False:
+                    return
+        except Exception as error:
+            logger.debug(f"卡图发送失败: {type(error).__name__}")
+        url = self.ydk_manager.card_image_url(card_id)
+        await event.send(event.plain_result(f"{caption}\n原图：{url}" if caption else url))
 
     # ... (Command handlers start here) ...
 
@@ -1949,12 +1961,8 @@ class DuelGalateaPlugin(Star):
             await event.send(event.plain_result("请先查看卡片详情"))
             return
 
-        image_url = self.ydk_manager.card_image_url(card_id)
-        try:
-            await event.send(event.image_result(image_url))
-        except:
-            await event.send(event.plain_result(image_url))
-    
+        await self._send_original_card(event, card_id)
+
     # ================= 网页解析扩展功能 =================
 
     @filter.command("查询卡盒", alias=["/查询卡盒", "查卡盒", "/查卡盒"])
@@ -2055,13 +2063,7 @@ class DuelGalateaPlugin(Star):
                     formatted_detail = self.card_searcher.format_card_info(
                         detail_result
                     )
-                    thumbnail_url = f"https://cdn.233.momobako.com/ygopro/pics/{random_card_id}.jpg!half"
-
-                    message_chain = [
-                        Comp.Image.fromURL(thumbnail_url),
-                        Comp.Plain("\n" + formatted_detail),
-                    ]
-                    await event.send(event.chain_result(message_chain))
+                    await self._send_original_card(event, random_card_id, "\n" + formatted_detail)
 
                     self._remember_card(event, random_card_id, detail_result)
                     return  # 成功则退出
@@ -2082,12 +2084,7 @@ class DuelGalateaPlugin(Star):
             card_id = "5915629"
             message_text = "是反面......对方抽2张卡。"
 
-        thumbnail_url = f"https://cdn.233.momobako.com/ygopro/pics/{card_id}.jpg!half"
-        message_chain = [
-            Comp.Image.fromURL(thumbnail_url),
-            Comp.Plain("\n" + message_text),
-        ]
-        await event.send(event.chain_result(message_chain))
+        await self._send_original_card(event, card_id, "\n" + message_text)
 
     @filter.command("猜卡")
     async def guess_card_command(self, event: AstrMessageEvent, arguments: GreedyStr):
@@ -2215,10 +2212,10 @@ class DuelGalateaPlugin(Star):
                         variant = "!artp" if hint.pendulum else "!art"
                         art = await self.ydk_manager.download_card_image(session, hint.card_id, variant)
                         image = await asyncio.to_thread(render_guess_art, art, hint) if art else None
+                        if image:
+                            card_image = Comp.Image.fromBytes(image)
                     else:
-                        image = await self.ydk_manager.download_card_image(session, result.revealed_card_id)
-                    if image:
-                        card_image = Comp.Image.fromBytes(image)
+                        card_image = await self._original_card_image(result.revealed_card_id)
             except Exception as error:
                 logger.debug(f"猜卡卡图不可用: {type(error).__name__}")
 
@@ -2992,7 +2989,7 @@ class DuelGalateaPlugin(Star):
             "• `/查卡 <卡名>` : 查询卡片详情、价格、G点及状态",
             "• `/查卡序号 <数字>` : 选中特定卡片",
             "• `/查卡换页 <数字>` : 跳转到指定查卡页码",
-            "• `/发送高清卡图` : 获取上一张卡的大图",
+            "• `/发送高清卡图` : 获取上次查看或指定卡密的高清卡图",
             "• `/随机一卡` : 每日一抽",
             "• `/查询裁定` : 查看官方Q&A (新!)",
             "• `/查询卡盒` : 查看收录信息 (新!)",

@@ -696,7 +696,7 @@ class GalateaLinkBridge:
             json={
                 "client_id": self._client_id,
                 "instance_name": self.settings.instance_name,
-                "plugin_version": "1.10.5",
+                "plugin_version": "1.10.6",
                 "remote_agent_enabled": self.settings.remote_agent_enabled,
                 "agent_game_chat_enabled": self.settings.agent_game_chat_enabled,
                 "allow_agent_deck_edit": self.settings.allow_agent_deck_edit,

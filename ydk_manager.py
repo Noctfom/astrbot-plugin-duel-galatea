@@ -323,7 +323,11 @@ class YDKManager:
 
     @staticmethod
     def card_image_url(card_id: str | int, variant: str = "") -> str:
-        return f"https://cdn.233.momobako.com/ygopro/pics/{card_id}.jpg{variant}"
+        if variant:
+            # 猜卡局部提示与卡组拼图仍使用专用裁切参数。
+            return f"https://cdn.233.momobako.com/ygopro/pics/{card_id}.jpg{variant}"
+        # 百鸽详情页的高清 srcset，交由 CDN 无损转为 PNG，避免旧版 400px JPEG。
+        return f"https://cdn.233.momobako.com/ygoimg/ygopro/{card_id}.webp!/format/png"
 
     async def download_card_image(self, session: aiohttp.ClientSession, card_id: str | int,
                                   variant: str = "") -> bytes | None:
